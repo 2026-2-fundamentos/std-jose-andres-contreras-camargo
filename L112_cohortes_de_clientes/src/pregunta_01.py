@@ -1,3 +1,11 @@
+import gzip
+import os
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
 
 
@@ -44,4 +52,94 @@ def build_cohort_analysis() -> pd.DataFrame:
         ...
     """
 
-    raise NotImplementedError
+    ruta = "data/sales.csv.gz"
+
+    with gzip.open(ruta, "rt", encoding="utf-8-sig") as f:
+        encabezado = f.readline()
+    sep = max([",", ";", "\t"], key=encabezado.count)
+
+    df = pd.read_csv(ruta, sep=sep, encoding="utf-8-sig")
+    df = df[["CustomerID", "OrderDate"]].dropna()
+    df["OrderDate"] = pd.to_datetime(df["OrderDate"])
+
+    df["order_month"] = df["OrderDate"].dt.to_period("M")
+    df["cohort"] = df.groupby("CustomerID")["order_month"].transform("min")
+
+    df["period_index"] = (
+        (df["order_month"].dt.year - df["cohort"].dt.year) * 12
+        + (df["order_month"].dt.month - df["cohort"].dt.month)
+    )
+
+
+    retention = (
+        df.groupby(["cohort", "period_index"])["CustomerID"]
+        .nunique()
+        .rename("active_customers")
+        .reset_index()
+    )
+
+    tamanos = (
+        retention[retention["period_index"] == 0]
+        .set_index("cohort")["active_customers"]
+        .rename("cohort_size")
+    )
+    retention = retention.join(tamanos, on="cohort")
+    retention["retention_rate"] = (
+        retention["active_customers"] / retention["cohort_size"]
+    )
+
+    retention["cohort_month"] = retention["cohort"].astype(str)
+    retention = (
+        retention[
+            [
+                "cohort_month",
+                "period_index",
+                "active_customers",
+                "cohort_size",
+                "retention_rate",
+            ]
+        ]
+        .sort_values(["cohort_month", "period_index"])
+        .reset_index(drop=True)
+    )
+
+    os.makedirs("submission", exist_ok=True)
+    retention.to_csv("submission/cohort_retention.csv", index=False)
+
+
+    matriz = retention.pivot(
+        index="cohort_month", columns="period_index", values="retention_rate"
+    )
+    datos = np.ma.masked_invalid(matriz.to_numpy())
+
+    fig, ax = plt.subplots(
+        figsize=(max(8, 0.7 * matriz.shape[1]), max(5, 0.4 * matriz.shape[0]))
+    )
+    imagen = ax.imshow(datos, cmap="Blues", vmin=0, vmax=1, aspect="auto")
+    ax.set_xticks(range(matriz.shape[1]))
+    ax.set_xticklabels(matriz.columns)
+    ax.set_yticks(range(matriz.shape[0]))
+    ax.set_yticklabels(matriz.index)
+    ax.set_xlabel("Período (meses desde la primera compra)")
+    ax.set_ylabel("Cohorte (mes de la primera compra)")
+    ax.set_title("Retención de clientes por cohorte")
+
+    for i in range(matriz.shape[0]):
+        for j in range(matriz.shape[1]):
+            valor = matriz.iat[i, j]
+            if pd.notna(valor):
+                ax.text(
+                    j, i, f"{valor:.0%}",
+                    ha="center", va="center", fontsize=7,
+                    color="white" if valor > 0.5 else "black",
+                )
+
+    barra = fig.colorbar(imagen, ax=ax)
+    barra.set_label("Retención")
+    barra.ax.yaxis.set_major_formatter(lambda x, _: f"{x:.0%}")
+
+    fig.tight_layout()
+    fig.savefig("submission/cohort_retention_heatmap.png", dpi=150)
+    plt.close(fig)
+
+    return retention

@@ -1,5 +1,12 @@
+import numpy as np
 import pandas as pd
+from pathlib import Path
 
+PATH = Path(__file__).resolve().parents[1]
+INPUT_FILE = PATH / "data"
+OUTPUT_DIR = PATH / "submission"
+
+MAX_BUSINESS_DAYS = 15
 
 def pregunta_01() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """
@@ -60,5 +67,112 @@ def pregunta_01() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
         letter,28138,...
         ...
     """
+    web = pd.read_csv(INPUT_FILE / "historical_requests_web.csv.gz")
+    web = web.drop_duplicates().copy()
+    web["channel"] = "web"
+    
+    letter = pd.read_csv(INPUT_FILE / "historical_requests_letter.csv.gz")
+    letter = letter.drop_duplicates().copy()
+    letter["channel"] = "letter"
+    
+    df = pd.concat([web, letter], ignore_index=True)
+    
+    # Fechas
+    
+    df["in_date"] = pd.to_datetime(df["in_date"]).dt.normalize()
+    df["out_date"] = pd.to_datetime(df["out_date"]).dt.normalize()
 
-    raise NotImplementedError
+    df["year"] = df["in_date"].dt.year
+    df["weekday_number"] = df["in_date"].dt.dayofweek  # 0 = lunes
+    
+    
+    # Respuesta: días calendario y días hábiles (solo solicitudes respondidas)
+    # Días hábiles = lunes a viernes en (in_date, out_date], es decir,
+    # busday_count desplazando ambas fechas un día.
+    
+    df["answered"] = df["out_date"].notna()
+
+    df["calendar_days"] = (df["out_date"] - df["in_date"]).dt.days
+
+    answered_mask = df["answered"]
+    start_dates = (
+        (df.loc[answered_mask, "in_date"] + pd.Timedelta(days=1))
+        .values.astype("datetime64[D]")
+    )
+    end_dates = (
+        (df.loc[answered_mask, "out_date"] + pd.Timedelta(days=1))
+        .values.astype("datetime64[D]")
+    )
+
+    df["business_days"] = np.nan
+    df.loc[answered_mask, "business_days"] = np.busday_count(start_dates, end_dates)
+
+    # Una solicitud pendiente (NaN) da False en la comparación
+    df["on_time"] = df["business_days"] <= MAX_BUSINESS_DAYS
+    
+    # channel_summary
+    
+    channel_summary = (
+        df.groupby("channel")
+        .agg(
+            requests=("in_date", "size"),
+            answered=("answered", "sum"),
+            median_business_days=("business_days", "median"),
+            on_time_rate=("on_time", "mean"),
+        )
+        .reset_index()
+        .sort_values("channel")
+        .reset_index(drop=True)
+    )
+    channel_summary["pending"] = (
+        channel_summary["requests"] - channel_summary["answered"]
+    )
+    channel_summary = channel_summary[
+        [
+            "channel", "requests", "answered", "pending",
+            "median_business_days", "on_time_rate",
+        ]
+    ]
+    
+    
+    # yearly_summary
+    
+    df["is_pending"] = ~df["answered"]
+
+    yearly_summary = (
+        df.groupby(["year", "channel"])
+        .agg(
+            requests=("in_date", "size"),
+            pending=("is_pending", "sum"),
+            on_time_rate=("on_time", "mean"),
+        )
+        .reset_index()
+        .sort_values(["year", "channel"])
+        .reset_index(drop=True)
+    )
+    
+    # entry_day_summary (ambos canales juntos, lunes a domingo)
+    
+    entry_day_summary = (
+        df.groupby("weekday_number")
+        .agg(
+            day_name=("day_name", "first"),
+            requests=("in_date", "size"),
+            median_calendar_days=("calendar_days", "median"),
+            median_business_days=("business_days", "median"),
+        )
+        .reset_index()
+        .sort_values("weekday_number")
+        .reset_index(drop=True)
+    )
+    entry_day_summary = entry_day_summary[
+        ["day_name", "requests", "median_calendar_days", "median_business_days"]
+    ]
+    
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+
+    channel_summary.to_csv(OUTPUT_DIR / "channel_summary.csv", index=False)
+    yearly_summary.to_csv(OUTPUT_DIR / "yearly_summary.csv", index=False)
+    entry_day_summary.to_csv(OUTPUT_DIR / "entry_day_summary.csv", index=False)
+
+    return channel_summary, yearly_summary, entry_day_summary

@@ -1,3 +1,6 @@
+import os
+import pandas as pd
+
 def pregunta_01():
     """
     El archivo `data/solicitudes_de_credito.csv.gz` contiene las solicitudes de
@@ -34,4 +37,69 @@ def pregunta_01():
         ...
     """
 
-    raise NotImplementedError
+    columnas = [
+        "sexo",
+        "tipo_de_emprendimiento",
+        "idea_negocio",
+        "barrio",
+        "estrato",
+        "comuna_ciudadano",
+        "fecha_de_beneficio",
+        "monto_del_credito",
+        "línea_credito",
+    ]
+
+
+    df = pd.read_csv("data/solicitudes_de_credito.csv.gz", sep=";")
+    df = df[columnas].copy()
+
+
+    columnas_texto = [
+        "sexo",
+        "tipo_de_emprendimiento",
+        "idea_negocio",
+        "barrio",
+        "línea_credito",
+    ]
+    for col in columnas_texto:
+        df[col] = (
+            df[col]
+            .astype("string")
+            .str.lower()
+            .str.replace(r"[_\-]+", " ", regex=True)
+            .str.replace(r"\s+", " ", regex=True)
+            .str.strip()
+            .replace("", pd.NA)
+        )
+
+
+    df["estrato"] = pd.to_numeric(df["estrato"], errors="coerce")
+
+
+    df["monto_del_credito"] = pd.to_numeric(
+        df["monto_del_credito"]
+        .astype("string")
+        .str.replace(r"[\$\s,]", "", regex=True)
+        .str.replace(r"\.0+$", "", regex=True),
+        errors="coerce",
+    )
+
+
+    fechas = df["fecha_de_beneficio"].astype("string").str.strip()
+    parseadas = pd.Series(pd.NaT, index=df.index, dtype="datetime64[ns]")
+    for formato in ["%Y-%m-%d", "%d/%m/%Y", "%Y/%m/%d", "%d-%m-%Y"]:
+        parseadas = parseadas.fillna(
+            pd.to_datetime(fechas, format=formato, errors="coerce")
+        )
+    df["fecha_de_beneficio"] = parseadas.dt.strftime("%Y-%m-%d")
+
+
+    obligatorias = [c for c in columnas if c != "comuna_ciudadano"]
+    df = df.dropna(subset=obligatorias)
+    df["estrato"] = df["estrato"].astype(int)
+    df["monto_del_credito"] = df["monto_del_credito"].astype(int)
+    df = df.drop_duplicates().reset_index(drop=True)
+
+
+    os.makedirs("submission", exist_ok=True)
+    df.to_csv("submission/solicitudes_de_credito.csv", sep=";", index=False)
